@@ -37,16 +37,18 @@ curl --max-time 3 --noproxy '*' -fsS "http://127.0.0.1:$port/api/heartbeat" >/de
 sql() { docker exec "$db" psql -U postgres -d umami -Atq -v ON_ERROR_STOP=1 -c "$1"; }
 sql "INSERT INTO website (website_id, name, domain, user_id)
      SELECT '$site', 'Fixture', 'app.test', user_id FROM \"user\" LIMIT 1"
-UMAMI_TEST_PORT="$port" UMAMI_TEST_SITE="$site" swift test --filter LocalIngestionTests
+UMAMI_TEST_PORT="$port" UMAMI_TEST_SITE="$site" swift test "$@"
 actual=$(sql "SELECT count(*), count(DISTINCT session_id),
     count(*) FILTER (WHERE event_name IS NULL AND url_path='/fixture'),
     count(*) FILTER (WHERE event_name='first'), count(*) FILTER (WHERE event_name='second')
-    FROM website_event WHERE website_id='$site'")
+    FROM website_event WHERE website_id='$site' AND url_path <> '/core'")
 echo "events|sessions|pageviews|first|second = $actual"
 test "$actual" = '3|1|1|1|1'
-UMAMI_TEST_PORT="$port" UMAMI_TEST_SITE="$site" swift test --filter LocalCoreTests
 core=$(sql "SELECT count(*), count(DISTINCT session_id), count(*) FILTER (WHERE event_name='sample')
     FROM website_event WHERE website_id='$site' AND url_path='/core'")
 echo "core events|sessions|sample = $core"
 test "$core" = '2|1|1'
-test "$(sql "SELECT count(*) FROM website_event WHERE website_id='$site'")" = 5
+total=$(sql "SELECT count(*), count(DISTINCT session_id), count(*) FILTER (WHERE event_name='refused')
+    FROM website_event WHERE website_id='$site'")
+echo "total events|sessions|refused = $total"
+test "$total" = '5|2|0'

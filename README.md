@@ -17,7 +17,7 @@ Choose one analytics client per event stream.
 Add the package via Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/elfensky/umami-swift", branch: "analytics/candidate")
+.package(url: "https://github.com/elfensky/umami-swift", branch: "main")
 ```
 
 See the [changelog](CHANGELOG.md) for what changed in each version.
