@@ -1,8 +1,11 @@
 # Umami
 
-A small Swift package that sends app analytics to a self-hosted [Umami](https://umami.is) backend. It is privacy-first (no IDFA, no App Tracking Transparency prompt) and has no third-party dependencies.
-
-![An iOS app with umami-swift sending events over HTTPS straight to the Umami container on Fly.io, which writes to Supabase, while the Cloudflare Worker used by websites is skipped](https://hjerpbakk.com/img/umami-for-apps/app-analytics.png)
+For new apps, select [UmamiCore](#analytics-without-crash-capture).
+It starts with consent denied and delivery set to local inspection.
+Use [UmamiCrashes](#local-crash-reports) separately only when the app
+needs crash capture. The compatibility product `Umami` retains automatic
+events, disk storage, device metadata and crash capture by default.
+Choose one analytics client per event stream.
 
 ## Requirements
 
@@ -14,12 +17,12 @@ A small Swift package that sends app analytics to a self-hosted [Umami](https://
 Add the package via Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/hjerpbakk/umami-swift", from: "1.8.0")
+.package(url: "https://github.com/elfensky/umami-swift", branch: "analytics/candidate")
 ```
 
 See the [changelog](CHANGELOG.md) for what changed in each version.
 
-## Usage
+## Legacy Umami usage
 
 Configure once at launch, then track events from anywhere in your app.
 
@@ -43,9 +46,14 @@ Umami.screen("settings")
 // When a handled error is worth counting:
 Umami.error("save_failed", error)
 
-// Opt-out:
+// Pause (queued events stay on the device and are sent after setEnabled(true)):
 Umami.setEnabled(false)
+
+// Withdraw consent (stop and erase everything not yet sent):
+Umami.withdrawConsent()
 ```
+
+`withdrawConsent()` is synchronous: when it returns, analytics is off and the queued events, any pending crash report and the last screen name are erased. An upload in flight is cancelled and its result ignored, though a request already on the wire can't be recalled. A crash while analytics is off leaves no report. If the user opts in again with `setEnabled(true)`, they count as a new visitor. You can call it before `configure`. If the files can't be deleted at that moment, enabling or configuring retries cleanup. Analytics stays disabled while cleanup fails.
 
 `host` is the domain you entered when adding the website in Umami. Apps have no real domain, so pick a stable pseudo-domain like `myapp.ios` and use the same string in both places; keeping it stable keeps the app's data under one entry across releases.
 
@@ -53,11 +61,19 @@ Umami.setEnabled(false)
 
 `configure` also takes `flushInterval` (default 15 seconds) and `maxQueueSize` (default 500), if you want to tune how often and how much gets sent.
 
+Automatic app and device metadata is included by default. Pass `includeDeviceMetadata: false` to omit the app version, build, operating system, device model, screen size, and language from event payloads and request headers. Crash events then include the exception or signal type and code, without app version, build, screen, binary UUID, or code offsets. Requests use a fixed Safari-style user agent for bot filtering and `Accept-Language: *`. The dashboard may classify all platforms as macOS desktop. Analytics requests disable automatic cookie handling in both modes. Caller data remains unchanged except for reserved crash fields on `error_app_crashed`.
+
 Event data values are passed as `AnalyticsValue`, which supports string, int, double, and bool literals directly, as in the `level_completed` example above.
+
+## Consent at launch
+
+Pass `enabledAtLaunch: false` on each launch until the user agrees. This saves the decision before the launch pageview, crash report or foreground events. Call `Umami.setEnabled(true)` after consent. Only subsequent events are recorded. Omit the argument to use the saved flag (enabled by default). Disabling pauses an existing queue and does not erase it.
+
+Pass `memoryOnly: true` to keep the bounded queue in memory. Offline events then expire when the process exits. This mode deletes the previous queue and crash marker. It skips crash reporting because markers require disk storage. If cleanup fails, the client stays in memory until a later launch can clear both files. The enabled flag still uses UserDefaults. If another crash reporter owns the process, pass `reportCrashes: false`. When analytics starts disabled, crash handlers remain inactive until the app enables analytics.
 
 ## How it maps to Umami
 
-- Every event carries a random visitor id that lives in memory only and rotates when the calendar day changes. Nothing is stored on the device, so usage on different days can never be linked. Since the id dies with the process, each app launch in practice counts as a new visitor; a day is the id's ceiling, not its typical lifetime. This mirrors the anonymous, cookieless model Umami uses on the web, where visitors are a rotating server-side hash rather than a stored identifier.
+- By default, every event carries a random visitor id that lives in memory only and rotates when the calendar day changes. Nothing is stored on the device, so usage on different days can never be linked. Since the id dies with the process, each app launch in practice counts as a new visitor; a day is the id's ceiling, not its typical lifetime. This mirrors the anonymous, cookieless model Umami uses on the web, where visitors are a rotating server-side hash rather than a stored identifier.
 - A pageview for `/` and an `app_started` event are sent on launch and each time the app returns to the foreground. The pageview is what populates the dashboard's Overview tab (visitors, visits, views); custom events alone only show up under Events.
 - `Umami.screen("settings")` sends a pageview for `/settings`, so screens show up in the pages list and add to the view count. Use it if you want per-screen numbers; skip it if launches are enough.
 - Anything passed as event data (like `level` and `won` above) shows up as metadata on the event in Umami.
@@ -71,8 +87,16 @@ Event data values are passed as `AnalyticsValue`, which supports string, int, do
   ```
 
   It finds the dSYM by UUID through Spotlight, which indexes Xcode's archives. Frames in Apple's frameworks are left out, so a crash deep inside UIKit shows the app code that called it.
-- On macOS there's no foreground/background lifecycle to hook into, so `app_started` only fires once, on launch, and one run of the app counts as one session. Events are still sent while the app runs, on the periodic flush timer, and anything not yet sent when the app quits is kept on disk and sent the next time it launches.
+- On macOS there's no foreground/background lifecycle to hook into, so `app_started` only fires once, on launch, and one run of the app counts as one session. Events are still sent while the app runs, on the periodic flush timer, and by default anything not yet sent when the app quits is kept on disk and sent the next time it launches.
 - On watchOS the same lifecycle hooks exist as on iOS: entering the background flushes the queue, and returning to the foreground sends a new launch pageview and `app_started`. Watch apps are backgrounded aggressively, so expect more, shorter sessions than on iPhone. If a watch app and its iPhone app share one website id, prefix the watch screen and event names (for example `watch-menu` and `watch_game_started`) so the platforms stay distinguishable.
+
+## Optional visitor id
+
+After configuration and consent, call `Umami.setVisitorID(opaqueID)` to associate subsequent events with an installation or account. Use a random opaque value. Never pass an email address, username or authentication token. The app owns consent, storage, rotation and account changes. Supply the id again on each launch. Earlier events, including the launch pageview, keep the default visitor policy.
+
+Call `Umami.setVisitorID(nil)` at sign-out, even when paused. This starts a fresh temporary visitor. Each request contains one visitor. Switching accounts or clearing an id discards the entire pending queue and resets the temporary visitor. A visitor change while paused resets to a temporary visitor. Supply the new id after enabling. Reset cancels outstanding uploads, but bytes already sent can still arrive under the original id. Identified events stay in memory and disappear at process exit. Crash markers carry no visitor id and are reported under the default visitor on restart.
+
+Reusing an id can link sessions or devices. Account IDs require a linked User ID disclosure. Review the app manifest and store declarations. Review privacy disclosures for your own use of identifiers. The privacy and App Store guidance below assumes the default visitor policy.
 
 ## Privacy
 
@@ -82,13 +106,9 @@ Error and crash reports stay just as anonymous. An error report carries only the
 
 ## App Store privacy questionnaire
 
-If you ship on the App Store, the App Privacy section comes down to three data types, all used for Analytics and nothing else:
+SwiftPM bundles `PrivacyInfo.xcprivacy` with the library. It declares app-local UserDefaults access for preferences and legacy identifier removal. The combined product conservatively declares optional linked identifiers, ordinary product interactions, crash and handled error reporting, and server-side coarse location inference.
 
-- Usage Data, specifically Product Interaction: the launch event, screen pageviews, and custom event counts this package sends.
-- Diagnostics, specifically Crash Data: the `error_app_crashed` event with its code offsets. Add Other Diagnostic Data too if the app calls `Umami.error`.
-- Location, specifically Coarse Location: Umami derives a country from the request IP on the server and throws the address away. Apple counts a country-level lookup as coarse location, even though the app never touches CoreLocation and shows no permission prompt.
-
-For each, answer No to "linked to the user's identity" and No to "used for tracking": nothing on the device ties two sessions together, there is no IDFA or App Tracking Transparency prompt, and nothing is shared with a data broker. Leave Identifiers empty, since the visitor id is a random UUID that lives in memory and is never written to the device.
+Review the archive’s privacy report against the actual app and server. Custom data, stable identifiers, additional recipients or server enrichment may require different disclosures. The manifest cannot determine those choices for the host.
 
 ## Guides
 
@@ -103,3 +123,82 @@ Five write-ups go deeper than this README:
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Analytics without crash capture
+
+Select the `UmamiCore` product for independent clients with no crash handlers,
+disk queue or shared preferences. The existing `Umami` product keeps its API.
+
+```swift
+import Foundation
+import UmamiCore
+
+var policy = UmamiCore.Configuration(websiteID: websiteID, hostname: "app.example", baseURL: endpoint)
+policy.screens = ["/library"]
+policy.events = ["play": ["mode": .choice(["manual", "auto"])]]
+policy.metadata = ["platform": .choice("iOS")]
+let analytics = AnalyticsClient(policy)
+analytics.updateConsent(.usage) // Only after permission
+analytics.screen("/library")
+analytics.track("play", ["mode": .choice("manual")])
+let localJSON = analytics.preview()
+analytics.updateConsent(.denied)
+```
+
+By default consent is denied and delivery is inspection only. Preview contains
+the visitor ID. Do not log it. Set delivery to `.production` before construction
+for HTTPS uploads in release builds. Debug builds block that mode. The test
+mode `.loopback` accepts HTTP only at 127.0.0.1. Requests reject redirects,
+cookies and shared credentials. A fixed browser agent can skew OS statistics.
+
+Declare static names, paths, permitted values and metadata. Unknown events,
+fields and invalid values reject the event. Explicit metadata wins on collisions.
+Enable `.launch` or `.foreground` in `automaticEvents` and allow `/` or
+`app_started` to record those events. Foreground notifications apply on iOS
+and watchOS. A grant never replays launch. The last accepted screen supplies
+the event path until the next screen or consent change.
+
+The host owns consent and opaque UUID storage. Only use `.installation(id)`
+or `.account(id)` with separate permission. Change consent before switching
+accounts. Every change cancels delivery and clears pending events and screen
+context. Already sent bytes cannot be recalled. The server may link reused IDs.
+
+The in-memory queue expires after one hour by default and holds 100 pending
+events. The timer checks every 15 seconds. Call `flush()` for an earlier attempt.
+Delivery uses one event per request to isolate failures. Transport errors and temporary HTTP failures back off. Redirects and HTTP
+400, 413 or 422 end the attempt.
+There is no delivery guarantee or automatic migration from legacy storage.
+
+## Offline delivery
+
+Set `maximumEventAge` in seconds to expire pending events on load, queue access
+and before transmission. The default retains the previous count-only limit.
+A configured age limit also removes undated records from older clients.
+A nonpositive limit expires events immediately. Use nil to disable expiry.
+Expiry is checked while the app runs, not by a background deletion service.
+
+Network failures and temporary HTTP errors use retry backoff. Only HTTP
+400, 413, 422 and encoding errors isolate events in a rejected batch and drop
+rejected single events. A successful HTTP response alone cannot establish
+that the server stored the events.
+
+## Local ingestion test
+
+Run `scripts/test-ingestion.sh` on macOS with Docker running. It creates a
+temporary Umami 3.5.1 and PostgreSQL instance, sends synthetic events to
+loopback and checks the stored pageview, event counts and session grouping.
+It removes the containers, anonymous volumes and network on exit. Normal
+`swift test` runs skip this test. Never supply production credentials.
+
+## Local crash reports
+
+The standalone `UmamiCrashes` product has no network client. Its handlers are
+inactive until `CrashReports.install(at:)`. Only install once at launch after
+permission, using a private marker URL in an existing writable directory.
+Read the previous report first with `CrashReports.consume(at:)`. The host
+decides whether to discard or report it. Signal capture includes the binary
+UUID and code offsets where available. On watchOS only exceptions are captured.
+
+Installation affects the entire process and lasts until exit. Do not install
+alongside another crash reporter. The existing `Umami` product still links
+the handlers for compatibility. Pass `reportCrashes: false` to disable them.

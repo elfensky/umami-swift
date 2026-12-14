@@ -1,3 +1,4 @@
+import UmamiCrashes
 import Foundation
 import os
 #if os(watchOS)
@@ -9,18 +10,35 @@ import UIKit
 final class UmamiClient {
     private let config: Configuration
     private let deviceInfo: DeviceInfo
-    private let visitorId: VisitorID
+    private var visitorId: VisitorID
+    private var suppliedID: String?
     private let queue: EventQueue
     private let uploader: EventUploader
     private let defaults: UserDefaults
     private let crashMarkerURL: URL?
+    private let reportCrashes: Bool
     private let work = DispatchQueue(label: "com.hjerpbakk.umami")
     private let log = Logger(subsystem: "com.hjerpbakk.umami", category: "client")
 
     private var timer: DispatchSourceTimer?
     private var flushing = false
+    private var isolateEvents = false
     private var consecutiveFailures = 0
     private var nextAttempt = Date.distantPast
+    private var cancelUpload: (() -> Void)?
+
+    /// Bumped by `withdrawConsent`. Events and upload results carry the value
+    /// they started with and are dropped when it no longer matches.
+    private let consentLock = NSLock()
+    private var generation = 0
+    private var currentGeneration: Int {
+        consentLock.lock(); defer { consentLock.unlock() }
+        return generation
+    }
+
+    /// Set while a withdrawal has not yet emptied the files on disk, so the
+    /// next launch finishes it before anything can be sent.
+    static let purgePendingKey = "umami.purgePending"
 
     // Test hooks (internal).
     var onUploadFinished: ((Bool) -> Void)?
@@ -28,7 +46,7 @@ final class UmamiClient {
 
     init(config: Configuration, deviceInfo: DeviceInfo, visitorId: VisitorID,
          queue: EventQueue, uploader: EventUploader, defaults: UserDefaults,
-         crashMarkerURL: URL? = nil) {
+         crashMarkerURL: URL? = nil, reportCrashes: Bool = true) {
         self.config = config
         self.deviceInfo = deviceInfo
         self.visitorId = visitorId
@@ -36,16 +54,100 @@ final class UmamiClient {
         self.uploader = uploader
         self.defaults = defaults
         self.crashMarkerURL = crashMarkerURL
+        self.reportCrashes = reportCrashes
+        if defaults.bool(forKey: Self.resetPending) { queue.resetVisitor(defaults: defaults) }
+        if defaults.bool(forKey: Self.purgePendingKey) {
+            purgeStored()
+            if defaults.bool(forKey: Self.purgePendingKey) { EnabledFlag.set(false, defaults) }
+        }
     }
 
-    var isEnabled: Bool { EnabledFlag.get(defaults) }
+    static let resetPending = "umami.visitorResetPending"
 
-    func setEnabled(_ enabled: Bool) { EnabledFlag.set(enabled, defaults) }
+    var isEnabled: Bool { EnabledFlag.get(defaults) && !defaults.bool(forKey: Self.purgePendingKey) }
 
-    func start() {
+    func setEnabled(_ enabled: Bool) {
+        if enabled && defaults.bool(forKey: Self.purgePendingKey) {
+            work.sync { purgeStored() }
+            guard !defaults.bool(forKey: Self.purgePendingKey) else { return }
+        }
+        EnabledFlag.set(enabled, defaults)
+        CrashWatcher.paused = !enabled
+    }
+
+    /// Turns analytics off and erases what it holds: queued events, a crash
+    /// marker and the last screen. Cancels an upload in flight, ignores its
+    /// result and resets the backoff. Rotates the visitor id, so a later
+    /// opt-in starts as a new visitor. Returns when all of this is done.
+    /// Must not be called on the client's work queue.
+    func withdrawConsent() {
+        consentLock.lock()
+        EnabledFlag.set(false, defaults)
+        generation += 1
+        consentLock.unlock()
+        CrashWatcher.paused = true
+        defaults.set(true, forKey: Self.purgePendingKey)
+        work.sync {
+            cancelUpload?()
+            cancelUpload = nil
+            flushing = false
+            isolateEvents = false
+            consecutiveFailures = 0
+            nextAttempt = .distantPast
+            visitorId.rotate()
+            visitorId = VisitorID()
+            suppliedID = nil
+            CrashWatcher.noteScreen("")
+            purgeStored()
+        }
+    }
+
+    /// Empties the queue and deletes the crash marker. Clears the pending flag
+    /// only when both are gone from disk.
+    private func purgeStored() {
+        var purged = queue.removeAll()
+        if let crashMarkerURL {
+            purged = EventQueue.erase(crashMarkerURL) && purged
+        }
+        if purged { defaults.removeObject(forKey: Self.purgePendingKey) }
+    }
+
+    /// Serialized with enqueue and flush. Never carry offline activity
+    /// across an account boundary, even when signing out while paused.
+    func setVisitorID(_ id: String?) {
+        work.sync {
+            let next = (isEnabled ? id : nil).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            if let next, next == suppliedID { return }
+            consentLock.lock()
+            generation += 1
+            consentLock.unlock()
+            // The first assignment leaves earlier events on their original
+            // temporary visitor. Sign-out and account switches end the session.
+            if suppliedID != nil || next == nil {
+                cancelUpload?()
+                cancelUpload = nil
+                queue.resetVisitor(defaults: defaults)
+                flushing = false
+                isolateEvents = false
+                visitorId = VisitorID()
+                nextAttempt = .distantPast
+                consecutiveFailures = 0
+            }
+            suppliedID = next
+            CrashWatcher.noteScreen("")
+        }
+    }
+
+    func start(enabledAtLaunch: Bool? = nil) {
+        if let enabledAtLaunch { setEnabled(enabledAtLaunch) }
         startTimer()
         observeLifecycle()
         reportPendingCrash()
+        recordLaunch()
+    }
+
+    func recordLaunch() {
+        guard isEnabled else { return }
         screen("/")
         track("app_started")
     }
@@ -55,7 +157,7 @@ final class UmamiClient {
     /// disabled client deletes it too, since a marker left on disk keeps the
     /// next crash from writing its own.
     private func reportPendingCrash() {
-        guard let crashMarkerURL,
+        guard reportCrashes, !defaults.bool(forKey: Self.purgePendingKey), let crashMarkerURL,
               let marker = CrashMarkerStore.consume(at: crashMarkerURL),
               isEnabled else { return }
         var data: [String: AnalyticsValue] = [
@@ -64,12 +166,14 @@ final class UmamiClient {
             "error_code": .int(marker.code)
         ]
         // The version that crashed, not the one running now after an update.
-        if let version = marker.appVersion { data["app_version"] = .string(version) }
-        if let build = marker.build { data["build"] = .string(build) }
-        if let screen = marker.screen { data["last_screen"] = .string(screen) }
-        if let image = marker.image { data["crash_image"] = .string(image) }
-        if !marker.frames.isEmpty { data["crash_frames"] = .string(CrashMarker.format(marker.frames)) }
-        enqueue(Event(name: "error_app_crashed", url: marker.screen, data: data))
+        if config.includeDeviceMetadata {
+            if let version = marker.appVersion { data["app_version"] = .string(version) }
+            if let build = marker.build { data["build"] = .string(build) }
+            if let screen = marker.screen { data["last_screen"] = .string(screen) }
+            if let image = marker.image { data["crash_image"] = .string(image) }
+            if !marker.frames.isEmpty { data["crash_frames"] = .string(CrashMarker.format(marker.frames)) }
+        }
+        enqueue(Event(name: "error_app_crashed", url: config.includeDeviceMetadata ? marker.screen : nil, data: data))
     }
 
     func track(_ name: String, _ data: [String: AnalyticsValue] = [:]) {
@@ -87,15 +191,26 @@ final class UmamiClient {
     /// which is what the dashboard's Overview tab counts.
     func screen(_ name: String, _ data: [String: AnalyticsValue] = [:]) {
         let path = name.hasPrefix("/") ? name : "/" + name
-        CrashWatcher.noteScreen(path)
         let title = path == "/" ? nil : String(path.dropFirst())
-        enqueue(Event(name: nil, url: path, title: title, data: data))
+        enqueue(Event(name: nil, url: path, title: title, data: data), screen: path)
     }
 
-    private func enqueue(_ event: Event) {
-        guard isEnabled else { return }
+    private func enqueue(_ makeEvent: @autoclosure () -> Event, screen: String? = nil) {
+        // Checked together, so an event that races a withdrawal is either
+        // refused here or dropped below once the generation has moved on.
+        consentLock.lock()
+        let started = generation
+        let enabled = isEnabled
+        consentLock.unlock()
+        guard enabled else { return }
+        let event = makeEvent()
         work.async {
-            self.queue.append(event)
+            guard started == self.currentGeneration else { return }
+            guard self.isEnabled else { return }
+            if self.config.includeDeviceMetadata, let screen { CrashWatcher.noteScreen(screen) }
+            var queued = event
+            queued.visitorID = self.suppliedID
+            self.queue.append(queued)
             if self.queue.count >= self.config.batchSize {
                 self.flushLocked()
             }
@@ -108,24 +223,41 @@ final class UmamiClient {
 
     // Must be called on `work`.
     private func flushLocked() {
+        let started = currentGeneration
         guard isEnabled, !flushing, queue.count > 0, Date() >= nextAttempt else { return }
-        let batch = queue.peekBatch(config.batchSize)
+        let batch = queue.peekBatch(isolateEvents ? 1 : config.batchSize)
         guard !batch.isEmpty else { return }
-        let visitor = visitorId.current()
+        let session = visitorId
+        let visitor = session.current()
         let payloads = batch.map {
-            PayloadBuilder.build(event: $0, config: config, device: deviceInfo, visitorId: visitor)
+            PayloadBuilder.build(event: $0, config: config, device: deviceInfo, visitorId: $0.visitorID ?? visitor)
         }
-        let userAgent = PayloadBuilder.userAgent(device: deviceInfo)
+        let userAgent = PayloadBuilder.userAgent(device: deviceInfo, includeDeviceMetadata: config.includeDeviceMetadata)
+        // Commit the upload under the same lock as withdrawal. An upload
+        // either starts before withdrawal or never starts.
+        consentLock.lock(); defer { consentLock.unlock() }
+        guard started == generation, isEnabled else { return }
         flushing = true
-        uploader.send(payloads, to: config.baseURL, userAgent: userAgent) { [weak self] success in
+        cancelUpload = uploader.send(payloads, to: config.baseURL, userAgent: userAgent) { [weak self] result in
             guard let self else { return }
             self.work.async {
+                // A withdrawal already reset this state; the batch is gone.
+                // A late response cannot throttle or finish the next session.
+                guard session === self.visitorId else { return }
+                self.cancelUpload = nil
                 self.flushing = false
-                if success {
-                    self.queue.remove(batch)
+                if result != .retry {
+                    // A bad event must not discard valid neighbours. Retry
+                    // a rejected batch one event at a time until drained.
+                    if result == .rejected && batch.count > 1 {
+                        self.isolateEvents = true
+                    } else {
+                        self.queue.remove(batch)
+                    }
+                    if self.queue.count == 0 { self.isolateEvents = false }
                     self.consecutiveFailures = 0
                     self.nextAttempt = .distantPast
-                    self.onUploadFinished?(true)
+                    self.onUploadFinished?(result == .delivered)
                     if self.queue.count > 0 { self.flushLocked() }
                 } else {
                     self.consecutiveFailures += 1
@@ -153,8 +285,7 @@ final class UmamiClient {
                        object: nil, queue: nil) { [weak self] _ in self?.flush() }
         nc.addObserver(forName: WKApplication.willEnterForegroundNotification,
                        object: nil, queue: nil) { [weak self] _ in
-            self?.screen("/")
-            self?.track("app_started")
+            self?.recordLaunch()
         }
         #elseif canImport(UIKit)
         let nc = NotificationCenter.default
@@ -162,8 +293,7 @@ final class UmamiClient {
                        object: nil, queue: nil) { [weak self] _ in self?.flush() }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
                        object: nil, queue: nil) { [weak self] _ in
-            self?.screen("/")
-            self?.track("app_started")
+            self?.recordLaunch()
         }
         #endif
     }
