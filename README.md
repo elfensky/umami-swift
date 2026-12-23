@@ -108,6 +108,8 @@ Error and crash reports stay just as anonymous. An error report carries only the
 
 SwiftPM bundles `PrivacyInfo.xcprivacy` with the library. It declares app-local UserDefaults access for preferences and legacy identifier removal. The combined product conservatively declares optional linked identifiers, ordinary product interactions, crash and handled error reporting, and server-side coarse location inference.
 
+`UmamiCore` declares only what each configuration sends: product interactions, not linked to a person. Declare the rest in the app's own `PrivacyInfo.xcprivacy`: User ID and a linked product interaction for `.account`, Device ID for `.installation`, and Coarse Location when `omitLocation` is `false` and your server derives a location.
+
 Review the archive’s privacy report against the actual app and server. Custom data, stable identifiers, additional recipients or server enrichment may require different disclosures. The manifest cannot determine those choices for the host.
 
 ## Guides

@@ -6,6 +6,7 @@ Notable changes for anyone using umami-swift, newest first. The project follows 
 
 - `UmamiCore.Configuration.omitLocation` makes Umami store no country, region or city for an event. It sends `127.0.0.1` as the address in the payload. The default is `false`.
 - `UmamiCore` supports tvOS 15.
+- The privacy manifest of `UmamiCore` declares only product interactions, not linked to a person. An app that uses `.account` or `.installation`, or a server that derives a location, now declares User ID, Device ID or Coarse Location in the app's own manifest. The README lists each case.
 
 ## 1.8.0 - 2026-12-02
 
