@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Umami",
-    platforms: [.iOS(.v15), .macOS(.v12), .watchOS(.v9)],
+    platforms: [.iOS(.v15), .macOS(.v12), .tvOS(.v15), .watchOS(.v9)],
     products: [
         .library(name: "UmamiCrashes", targets: ["UmamiCrashes"]),
         .library(name: "Umami", targets: ["Umami"]),

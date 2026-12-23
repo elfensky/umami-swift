@@ -2,6 +2,11 @@
 
 Notable changes for anyone using umami-swift, newest first. The project follows [semantic versioning](https://semver.org/), so a new major version is the only place to expect a breaking change.
 
+## Unreleased
+
+- `UmamiCore.Configuration.omitLocation` makes Umami store no country, region or city for an event. It sends `127.0.0.1` as the address in the payload. The default is `false`.
+- `UmamiCore` supports tvOS 15.
+
 ## 1.8.0 - 2026-12-02
 
 - Crash reports now say where the app crashed. The `error_app_crashed` event carries the last screen (as its page and as `last_screen`), the `app_version` and `build` that crashed instead of the ones running at the next launch, the app binary's UUID as `crash_image`, and up to eight code offsets inside it as `crash_frames`. `scripts/symbolicate.sh` turns the offsets into function names, files and lines with the release's dSYM.

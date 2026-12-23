@@ -16,6 +16,7 @@ public final class AnalyticsClient: @unchecked Sendable {
         let website: String
         let hostname: String
         let id: String
+        let ip: String?
         let name: String?
         let url: String
         let data: [String: Value]
@@ -124,7 +125,8 @@ public final class AnalyticsClient: @unchecked Sendable {
     private func append(_ name: String?, _ fields: [String: Value]) -> Bool {
         guard let visitor, config.capacity > 0, config.maximumAge.isFinite, config.maximumAge > 0 else { return false }
         let payload = Payload(website: config.websiteID.uuidString.lowercased(), hostname: config.hostname,
-                              id: visitor.uuidString.lowercased(), name: name, url: path,
+                              id: visitor.uuidString.lowercased(), ip: config.omitLocation ? "127.0.0.1" : nil,
+                              name: name, url: path,
                               data: config.metadata.merging(fields) { fixed, _ in fixed })
         guard let body = try? JSONEncoder().encode(Envelope(payload: payload)) else { return false }
         expire()

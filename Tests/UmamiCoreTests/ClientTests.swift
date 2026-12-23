@@ -53,6 +53,18 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(client.preview().count, 2)
     }
 
+    func testOmitLocation() throws {
+        var config = policy()
+        config.consent = .usage
+        let plain = AnalyticsClient(config)
+        plain.track("play")
+        XCTAssertNil(try payload(plain)["ip"])
+        config.omitLocation = true
+        let client = AnalyticsClient(config)
+        client.track("play")
+        XCTAssertEqual(try payload(client)["ip"] as? String, "127.0.0.1")
+    }
+
     func testIndependentVisitorsAndTransitions() throws {
         var config = policy()
         config.consent = .usage

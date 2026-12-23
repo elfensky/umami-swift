@@ -11,6 +11,7 @@ final class LocalCoreTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
         var policy = Configuration(websiteID: uuid, hostname: "app.test", baseURL: url)
         policy.delivery = .loopback
+        policy.omitLocation = true
         policy.events = ["sample": [:]]
         policy.screens = ["/core"]
         let client = AnalyticsClient(policy)
