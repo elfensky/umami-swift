@@ -59,6 +59,9 @@ public struct Configuration: Sendable {
     public var automaticEvents: Set<AutomaticEvent> = []
     /// Static, host-approved fields. Never populated by device inspection.
     public var metadata: [String: Value] = [:]
+    /// Sends a loopback address in the payload. Umami then uses it in place of the request's address,
+    /// so it derives no country, region or city. The server still receives the request's address.
+    public var omitLocation = false
     public var capacity = 100
     public var maximumAge: TimeInterval = 3600
 

@@ -9,7 +9,7 @@ Choose one analytics client per event stream.
 
 ## Requirements
 
-- iOS 15+, macOS 12+, or watchOS 9+
+- iOS 15+, macOS 12+, tvOS 15+ (`UmamiCore`), or watchOS 9+
 - A running Umami instance and a website id for your app
 
 ## Installation
@@ -108,6 +108,8 @@ Error and crash reports stay just as anonymous. An error report carries only the
 
 SwiftPM bundles `PrivacyInfo.xcprivacy` with the library. It declares app-local UserDefaults access for preferences and legacy identifier removal. The combined product conservatively declares optional linked identifiers, ordinary product interactions, crash and handled error reporting, and server-side coarse location inference.
 
+`UmamiCore` declares only what each configuration sends: product interactions, not linked to a person. Declare the rest in the app's own `PrivacyInfo.xcprivacy`: User ID and a linked product interaction for `.account`, Device ID for `.installation`, and Coarse Location when `omitLocation` is `false` and your server derives a location.
+
 Review the archive’s privacy report against the actual app and server. Custom data, stable identifiers, additional recipients or server enrichment may require different disclosures. The manifest cannot determine those choices for the host.
 
 ## Guides
@@ -151,11 +153,16 @@ for HTTPS uploads in release builds. Debug builds block that mode. The test
 mode `.loopback` accepts HTTP only at 127.0.0.1. Requests reject redirects,
 cookies and shared credentials. A fixed browser agent can skew OS statistics.
 
+Umami derives a country, region and city from the address of the request.
+Set `omitLocation` to `true` to send `127.0.0.1` as the address in the payload.
+Umami 3.5.1 then stores no location. Its server, and a proxy before it, still
+receive the real address of the connection.
+
 Declare static names, paths, permitted values and metadata. Unknown events,
 fields and invalid values reject the event. Explicit metadata wins on collisions.
 Enable `.launch` or `.foreground` in `automaticEvents` and allow `/` or
-`app_started` to record those events. Foreground notifications apply on iOS
-and watchOS. A grant never replays launch. The last accepted screen supplies
+`app_started` to record those events. Foreground notifications apply on iOS,
+tvOS and watchOS. A grant never replays launch. The last accepted screen supplies
 the event path until the next screen or consent change.
 
 The host owns consent and opaque UUID storage. Only use `.installation(id)`

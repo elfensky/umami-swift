@@ -9,7 +9,7 @@ swift build
 swift test
 ```
 
-`Package.swift` uses tools 5.9 and supports iOS 15, macOS 12 and watchOS 9. The tests mock the network with `MockURLProtocol`.
+`Package.swift` uses tools 5.9 and supports iOS 15, macOS 12, tvOS 15 (`UmamiCore`) and watchOS 9. The tests mock the network with `MockURLProtocol`.
 
 ## Releasing
 
